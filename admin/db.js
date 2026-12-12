@@ -189,7 +189,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
       COALESCE((SELECT SUM(cantidad) FROM insumo_movs m WHERE m.insumo_id=i.id AND cantidad>0),0) AS comprado,
       COALESCE((SELECT -SUM(cantidad) FROM insumo_movs m WHERE m.insumo_id=i.id AND cantidad<0 AND fecha>=?),0) AS usado_60d
       FROM insumos i ORDER BY i.nombre`, [haceDias(60)]).map(i => {
-      i.stock = r2(i.stock); i.valor = Math.max(i.stock, 0) * fnum(i.costo_unit); i.bajo = i.stock <= fnum(i.stock_min);
+      i.stock = r2(i.stock); i.valor = Math.max(i.stock, 0) * fnum(i.costo_unit); i.bajo = i.auto !== ENVASE_OTRO && i.stock <= fnum(i.stock_min);
       return i;
     });
   }
@@ -265,6 +265,18 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
     for (const key of [...(k ? [`decant_${k}`] : []), "item"])
       if (auto[key]) insert("insumo_movs", { fecha, insumo_id: auto[key], cantidad: -1, venta_id: ventaId, mov_id: movId, notas: "auto" });
   }
+  // Decant de un tamaño sin frasquito propio (ej. 15 ml): el frasquito se compra para esa venta y se usa en ella.
+  const ENVASE_OTRO = "decant_otro";
+  function envaseOtroId() {
+    const id = val("SELECT id FROM insumos WHERE auto=?", [ENVASE_OTRO]);
+    return id || insert("insumos", { nombre: "Frasco decant de otro tamaño", costo_unit: 0, stock_min: 0, auto: ENVASE_OTRO });
+  }
+  function usarEnvaseOtro(fecha, ml, costo, movId, ventaId) {
+    const iid = envaseOtroId(), nota = `frasco de ${fmtMl(ml)} ml para esta venta`;
+    insert("insumo_movs", { fecha, insumo_id: iid, cantidad: 1, costo_total: r2(costo), venta_id: ventaId, mov_id: movId, notas: nota });
+    insert("insumo_movs", { fecha, insumo_id: iid, cantidad: -1, costo_total: r2(costo), venta_id: ventaId, mov_id: movId, notas: nota });
+  }
+  const fmtMl = ml => String(Math.round(fnum(ml) * 10) / 10);
 
   // ---------------------------------------------------------------- ventas
   function perfume(pid) {
@@ -317,6 +329,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
         if (kind === "decant") {
           hayDecant = true; s.ml -= ml; s.mlval = Math.max(s.mlval - c, 0);
           usarInsumosDecant(auto, fecha, ml, mid, vid);
+          if (!tamanoKey(ml) && fnum(it.costo_envase) > 0) usarEnvaseOtro(fecha, ml, fnum(it.costo_envase), mid, vid);
         } else { s.ml = 0; s.mlval = 0; }
       } else err("Producto desconocido.");
     }
@@ -560,7 +573,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
     });
     primeraCli.forEach(f => add(f, "clientes_nuevos", 1));
     for (const i of ims) {
-      if (fnum(i.cantidad) < 0) add(i.fecha, "insumos", -fnum(i.cantidad) * fnum(i.costo_unit));
+      if (fnum(i.cantidad) < 0) add(i.fecha, "insumos", fnum(i.costo_total) > 0 ? fnum(i.costo_total) : -fnum(i.cantidad) * fnum(i.costo_unit));
       else add(i.fecha, "compras_insumos", fnum(i.costo_total));
     }
     gas.forEach(g => add(g.fecha, esRetiro(g.categoria) ? "retiros" : "gastos", fnum(g.monto)));
@@ -635,6 +648,10 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
     inventario.quieto = sum(quietos, p => p.valor); inventario.n_quietos = quietos.length;
 
     const vm = movs.filter(m => VENTA_TIPOS.includes(m.tipo) && inr(m.fecha));
+    const envaseMov = new Map();
+    rows(`SELECT im.mov_id, SUM(im.costo_total) c FROM insumo_movs im JOIN insumos i ON i.id=im.insumo_id
+          WHERE i.auto=? AND im.cantidad<0 GROUP BY im.mov_id`, [ENVASE_OTRO]).forEach(r => envaseMov.set(r.mov_id, fnum(r.c)));
+    const autoItem = fnum(val("SELECT costo_unit FROM insumos WHERE auto='item'"));
     const pl = groupDefault(() => ({ n: 0, ventas: 0, costo: 0 })), pt = groupDefault(() => ({ n: 0, ventas: 0, costo: 0 }));
     const pp = groupDefault(() => ({ n: 0, ventas: 0, costo: 0, ml: 0, frascos: 0 }));
     for (const m of vm) {
@@ -642,6 +659,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
       if (m.tipo === "venta_decant") {
         const k0 = tamanoKey(-fnum(m.ml)), k = k0 ? `${k0} ml` : "Otros tamaños";
         const o = pt.get(k); o.n++; o.ventas += fnum(m.precio); o.costo += fnum(m.costo);
+        if (!k0) o.extra = (o.extra || 0) + (envaseMov.get(m.id) || 0) + (autoItem || 0);
         pp.get(m.perfume).ml += -fnum(m.ml);
       } else if (m.tipo === "venta_frasco") pp.get(m.perfume).frascos += 1;
       else pp.get(m.perfume).ml += -fnum(m.ml);
@@ -656,7 +674,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
     rows("SELECT auto, costo_unit FROM insumos WHERE auto<>''").forEach(r => (auto[r.auto] = fnum(r.costo_unit)));
     for (const t of porTamano) {
       const k = t.nombre.split(" ")[0];
-      const extra = /^\d+$/.test(k) ? (auto[`decant_${k}`] || 0) + (auto.item || 0) : 0;
+      const extra = /^\d+$/.test(k) ? (auto[`decant_${k}`] || 0) + (auto.item || 0) : (t.n ? (t.extra || 0) / t.n : 0);
       t.costo_real_prom = (t.n ? t.costo / t.n : 0) + extra;
       t.margen_real = t.precio_prom ? (t.precio_prom - t.costo_real_prom) / t.precio_prom : 0;
     }

@@ -96,6 +96,8 @@ tr.total td { font-weight: 700; background: var(--accent-soft); }
 .cart-total { font-size: 22px; font-weight: 700; }
 .sizes { display: flex; gap: 6px; flex-wrap: wrap; }
 .sizes button { padding: 6px 12px; } .sizes button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.otro-tam { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); }
+.otro-tam .wide { grid-column: 1 / -1; margin: 0; }
 
 /* modal */
 .modal-bg { position: fixed; inset: 0; background: rgba(29,28,25,.5); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px; z-index: 50; overflow-y: auto; }

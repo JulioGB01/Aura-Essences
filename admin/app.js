@@ -205,6 +205,7 @@ function cartCalc() {
     it._final = it.kind === "decant" ? p * (1 - d / 100) : p;
     sub += p; tot += it._final;
     it._costo = !pf ? 0 : it.kind === "frasco" ? pf.costo_frasco_prom : pf.costo_ml * (it.kind === "parcial" ? Math.max(pf.ml, 0) : num(it.ml));
+    if (esOtroTamano(it)) it._costo += num(it.envase);
     costo += it._costo;
   }
   return { nDec, dAuto, d, sub, tot, costo, gan: tot - costo };
@@ -214,10 +215,21 @@ function addItem(kind, extra = {}) {
   renderCart();
   if (!extra.perfume_id) { const rows = $$(".cart-item"); const inp = rows.length && $("input", rows[rows.length - 1]); inp && inp.focus(); }
 }
+const TAMANOS = [2, 3, 5, 9];
+const esOtroTamano = it => it.kind === "decant" && num(it.ml) > 0 && !TAMANOS.includes(num(it.ml));
+// Precio por ml del decant más grande con precio, solo como referencia para un tamaño sin precio fijo.
+function tarifaRef(p) {
+  for (const s of [...TAMANOS].reverse()) if (num(p[`p${s}`])) return { s, precio: num(p[`p${s}`]), porMl: num(p[`p${s}`]) / s };
+  return null;
+}
 function autoPrecio(it) {
   const p = perfById(it.perfume_id);
   if (!p) return;
-  if (it.kind === "decant") { const k = { 2: "p2", 3: "p3", 5: "p5", 9: "p9" }[num(it.ml)]; if (k && num(p[k])) it.precio = p[k]; }
+  if (it.kind === "decant") {
+    const k = { 2: "p2", 3: "p3", 5: "p5", 9: "p9" }[num(it.ml)];
+    if (k && num(p[k])) { it.precio = p[k]; it._auto = true; }
+    else if (it._auto) { it.precio = ""; it._auto = false; } // no dejar el precio de otro tamaño
+  }
   else if (it.kind === "parcial") { it.ml = Math.max(0, p.ml); it.precio = p.precio_parcial || ""; }
   else if (it.kind === "frasco") { it.precio = p.precio_frasco || ""; }
 }
@@ -231,9 +243,16 @@ function itemHtml(it, i) {
   if (it.kind === "frasco") return `<div class="cart-item" data-i="${i}"><div><span class="badge b-n">Frasco cerrado</span></div>${pf}<div></div>${precio}${del}</div>`;
   if (it.kind === "parcial") return `<div class="cart-item" data-i="${i}"><div><span class="badge b-mid">Frasco abierto</span><div class="hint">se vende lo que queda</div></div>${pf}
     <label class="f">ml que quedan<input type="number" value="${esc(it.ml)}" disabled></label>${precio}${del}</div>`;
-  return `<div class="cart-item" data-i="${i}"><div><span class="badge b-ok">Decant</span></div>${pf}
-    <label class="f">Tamaño (ml)<div class="sizes">${[2, 3, 5, 9].map(s => `<button type="button" class="sm ${num(it.ml) === s ? "on" : ""}" data-size="${s}">${s}</button>`).join("")}
-      <input type="number" step="any" data-k="ml" value="${esc(it.ml)}" style="width:58px" title="Otro tamaño"></div></label>${precio}${del}</div>`;
+  const otro = esOtroTamano(it) || it._otro;
+  const ref = otro && p ? tarifaRef(p) : null;
+  const extra = otro ? `<div class="otro-tam">
+      <label class="f">¿Cuántos ml?<input type="number" step="any" inputmode="decimal" data-k="ml" value="${esc(TAMANOS.includes(num(it.ml)) ? "" : it.ml)}" placeholder="Ej: 15"></label>
+      <label class="f">¿Cuánto te costó el frasquito? (Bs)<input type="number" step="any" inputmode="decimal" data-k="envase" value="${esc(it.envase ?? "")}" placeholder="Ej: 12"></label>
+      ${ref && num(it.ml) > 0 ? `<p class="hint wide">Referencia: tu decant de ${ref.s} ml sale a ${bs(ref.porMl)} por ml. ${n1(it.ml)} ml a esa tarifa serían ${bs(ref.porMl * num(it.ml), 0)}. El precio lo pones tú.</p>` : ""}
+    </div>` : "";
+  return `<div class="cart-item${otro ? " con-otro" : ""}" data-i="${i}"><div><span class="badge b-ok">Decant</span></div>${pf}
+    <label class="f">Tamaño (ml)<div class="sizes">${TAMANOS.map(s => `<button type="button" class="sm ${!otro && num(it.ml) === s ? "on" : ""}" data-size="${s}">${s}</button>`).join("")}
+      <button type="button" class="sm ${otro ? "on" : ""}" data-otro="1">Otro</button></div></label>${precio}${del}${extra}</div>`;
 }
 function renderCart() {
   const box = $("#cart"); if (!box) return;
@@ -290,7 +309,11 @@ async function pgVender(el) {
     const row = e.target.closest(".cart-item"); if (!row) return;
     const it = c.items[+row.dataset.i];
     if (e.target.dataset.del !== undefined) { c.items.splice(+e.target.dataset.del, 1); renderCart(); }
-    if (e.target.dataset.size) { it.ml = +e.target.dataset.size; autoPrecio(it); renderCart(); }
+    if (e.target.dataset.size) { it.ml = +e.target.dataset.size; it._otro = false; it.envase = ""; autoPrecio(it); renderCart(); }
+    if (e.target.dataset.otro) {
+      it._otro = true; if (TAMANOS.includes(num(it.ml))) it.ml = ""; autoPrecio(it); renderCart();
+      const inp = $(`.cart-item[data-i="${row.dataset.i}"] [data-k=ml]`); inp && inp.focus();
+    }
   });
   cart.addEventListener("change", e => {
     const row = e.target.closest(".cart-item"); if (!row) return;
@@ -299,12 +322,13 @@ async function pgVender(el) {
       const p = perfByLabel(e.target.value);
       if (!p) { toast("No encontré ese perfume. Elígelo de la lista (o créalo en Productos).", true); return; }
       it.perfume_id = p.id; autoPrecio(it); renderCart();
-    } else if (k === "ml") { it.ml = e.target.value; autoPrecio(it); renderCart(); }
-    else if (k === "precio") { it.precio = e.target.value; renderCart(); }
+    } else if (k === "ml") { it.ml = e.target.value; it._otro = !TAMANOS.includes(num(it.ml)); autoPrecio(it); renderCart(); }
+    else if (k === "envase") { it.envase = e.target.value; renderCart(); }
+    else if (k === "precio") { it.precio = e.target.value; it._auto = false; renderCart(); }
   });
   cart.addEventListener("input", e => {
     const row = e.target.closest(".cart-item"); if (!row) return;
-    if (e.target.dataset.k === "precio") { c.items[+row.dataset.i].precio = e.target.value; renderTotals(); }
+    if (e.target.dataset.k === "precio") { const it = c.items[+row.dataset.i]; it.precio = e.target.value; it._auto = false; renderTotals(); }
   });
   $("#v-save").onclick = async () => {
     const calc = cartCalc();
@@ -316,7 +340,7 @@ async function pgVender(el) {
     }
     if (calc.gan < 0 && !confirmar(`Esta venta deja PÉRDIDA (${bs(calc.gan)}). ¿Registrar igual?`)) return;
     const body = { fecha: c.fecha, cliente: c.cliente, notas: c.notas, descuento_pct: calc.d, usar_insumos: c.usar_insumos, usar_bolsita: c.usar_bolsita,
-      items: c.items.map(it => ({ kind: it.kind, perfume_id: it.perfume_id, ml: num(it.ml), precio: num(it.precio) })) };
+      items: c.items.map(it => ({ kind: it.kind, perfume_id: it.perfume_id, ml: num(it.ml), precio: num(it.precio), costo_envase: esOtroTamano(it) ? num(it.envase) : 0 })) };
     $("#v-save").disabled = true;
     const enviar = async forzar => {
       try {
