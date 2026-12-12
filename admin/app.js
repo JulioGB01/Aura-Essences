@@ -12,6 +12,7 @@ const NAV = [
   ["compras", "📦", "Compras"],
   ["clientes", "👥", "Clientes"],
   ["gastos", "💸", "Gastos"],
+  ["precios", "🏷️", "Precios"],
   "-",
   ["salud", "📈", "Salud del negocio"],
   ["ajustes", "⚙️", "Ajustes"],
@@ -59,7 +60,7 @@ function renderTabbar(page) {
 }
 function abrirMas() {
   const items = [["ventas", "🧾", "Ventas", "Historial, corregir o anular"], ["compras", "📦", "Compras", "Lo que entra al stock"],
-    ["gastos", "💸", "Gastos", "Envíos, publicidad, retiros"], ["salud", "📈", "Salud del negocio", "Ganancia, márgenes, consejos"],
+    ["gastos", "💸", "Gastos", "Envíos, publicidad, retiros"], ["precios", "🏷️", "Precios", "¿Mis precios dejan ganancia?"], ["salud", "📈", "Salud del negocio", "Ganancia, márgenes, consejos"],
     ["ajustes", "⚙️", "Ajustes", "Sincronizar, conexión, reglas"]];
   modal("Más opciones", `<div class="mas">${items.map(i => `<a href="#${i[0]}" onclick="closeModals()"><span class="ico" aria-hidden="true">${i[1]}</span>
     <span><b>${i[2]}</b><small>${i[3]}</small></span></a>`).join("")}</div>`, null);
@@ -164,18 +165,31 @@ async function pgInicio(el) {
   if (P.quietos.length) avisos.push(`${P.quietos.length} perfumes sin venderse hace más de ${cfg.dias_sin_venta} días. <a href="#productos/quietos">Ver</a>`);
   if (avisos.length) grupos.push(["⚠️", "Avisos", avisos.length, avisos.map(t => fila(t)).join("")]);
   const vsMes = D.mes_ant.ventas ? delta(D.mes.ventas, D.mes_ant.ventas) : "";
+  const Ms = D.meses || [], cur = Ms[Ms.length - 1] || { neta: 0, ventas: 0, costo_perfume: 0, insumos: 0, perdidas: 0, gastos: 0 }, ant = Ms[Ms.length - 2];
+  const maxN = Math.max(1, ...Ms.map(m => Math.abs(m.neta)));
+  const ganancia = `<section class="gana">
+      <p class="gana-k">Lo que te queda en ${esc(MESES[+cur.mes?.slice(5, 7) - 1] || "este mes")}</p>
+      <div class="gana-v ${cls(cur.neta)}">${bs(cur.neta, 0)}</div>
+      <p class="gana-s">Vendiste ${bs(cur.ventas, 0)} · perfume ${bs(cur.costo_perfume, 0)} · frasquitos y bolsitas ${bs(cur.insumos, 0)}${cur.perdidas ? ` · regalos y pérdidas ${bs(cur.perdidas, 0)}` : ""}${cur.gastos ? ` · gastos ${bs(cur.gastos, 0)}` : ""}</p>
+      ${ant ? `<p class="gana-s">${esc(mesTxt(ant.mes))}: te quedaron <b>${bs(ant.neta, 0)}</b></p>` : ""}
+      <div class="gana-bars" role="img" aria-label="Lo que quedó cada mes">${Ms.map(m => `<div class="gb ${m === cur ? "cur" : ""}"><span class="gb-v">${n0(m.neta)}</span>
+        <i style="height:${Math.max(4, Math.abs(m.neta) / maxN * 56)}px" class="${m.neta < 0 ? "neg" : ""}"></i><span class="gb-m">${esc(mesCorto(m.mes).split(" ")[0])}</span></div>`).join("")}</div>
+      ${D.sin_gastos ? `<p class="gana-nota">Todavía no anotaste gastos (envíos, publicidad, transporte). Si los tuviste, lo que te queda es menos. <a href="#" onclick="nuevoGasto();return false">Anotar un gasto</a></p>` : ""}
+    </section>`;
   el.innerHTML = `
     <p class="sub hoy">${fecha(hoy())}</p>
+    ${ganancia}
     <button class="primary big vender" onclick="location.hash='vender'">🛒 Nueva venta</button>
     <div class="quick3">
       <button onclick="nuevaCompra()">📦<span>Compra</span></button>
+      <button onclick="nuevoGasto()">💸<span>Gasto</span></button>
       <button onclick="editarCliente()">👤<span>Cliente</span></button>
       <button onclick="salida()">🎁<span>Regalo o pérdida</span></button>
     </div>
     <div class="kpis">
       <div class="kpi"><div class="l">Hoy</div><div class="v">${bs(D.hoy.ventas, 0)}</div><div class="s">${D.hoy.n} venta${D.hoy.n === 1 ? "" : "s"}</div></div>
-      <div class="kpi"><div class="l">Este mes</div><div class="v">${bs(D.mes.ventas, 0)}</div><div class="s">${D.mes.n} ventas ${vsMes}</div></div>
-      <div class="kpi"><div class="l">Ganancia del mes</div><div class="v">${bs(D.mes.ganancia, 0)}</div><div class="s">antes de gastos</div></div>
+      <div class="kpi"><div class="l">Vendido este mes</div><div class="v">${bs(D.mes.ventas, 0)}</div><div class="s">${D.mes.n} ventas ${vsMes}</div></div>
+      <a class="kpi kpi-link" href="#precios"><div class="l">Tus precios</div><div class="v">🏷️</div><div class="s">ver si dejan ganancia →</div></a>
     </div>
     <div class="card todo"><h2>Para hacer hoy</h2>
       ${grupos.length ? grupos.map(g => `<details class="grupo" ${g === grupos[0] ? "open" : ""}><summary><span>${g[0]} ${g[1]}</span><span class="count">${g[2]}</span></summary>${g[3]}</details>`).join("")
@@ -877,6 +891,57 @@ async function pgSalud(el) {
   $$("[data-p]", el).forEach(b => (b.onclick = () => { const [d, h] = presetRango(b.dataset.p); HF = { desde: d, hasta: h }; route(); }));
 }
 
+// ================================================================== GASTO RÁPIDO
+function nuevoGasto() {
+  const cats = ["Envíos / Delivery", "Publicidad", "Transporte", "Empaque", "Comisiones / QR", "Otros"];
+  const bg = modal("Anotar un gasto", `<div class="form">
+      <label class="f wide">¿Cuánto? (Bs)<input name="monto" type="number" step="any" inputmode="decimal" placeholder="Ej: 15"></label>
+      <div class="wide"><div class="chips" id="g-cats">${cats.map((c, i) => `<button type="button" class="${i ? "" : "on"}" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+        <input type="hidden" name="categoria" value="${esc(cats[0])}"></div>
+      <label class="f wide">Nota (opcional)<input name="descripcion" placeholder="Ej: delivery a Equipetrol"></label>
+      ${F("Fecha", "fecha", hoy(), "date")}</div>`,
+    async d => {
+      if (!(num(d.monto) > 0)) { toast("Falta el monto.", true); return false; }
+      await api("gastos", { method: "POST", body: d }); toast("✔ Gasto anotado"); refresh();
+    }, "Anotar");
+  $$("#g-cats [data-c]", bg).forEach(b => (b.onclick = () => {
+    $("[name=categoria]", bg).value = b.dataset.c; $$("#g-cats [data-c]", bg).forEach(x => x.classList.toggle("on", x === b));
+  }));
+}
+
+// ================================================================== PRECIOS
+let PRF = { q: "", solo: "" };
+async function pgPrecios(el) {
+  const R = await api("precios");
+  const obj = R.margen_objetivo;
+  const mg = x => !x.precio ? `<span class="hint">sin precio</span>` : x.margen === null ? `<span class="hint">sin costo anotado</span>`
+    : `<b class="${x.bajo_costo ? "neg" : x.bajo_objetivo ? "warn-t" : ""}">deja ${pct(x.margen, 0)}</b>`;
+  const celda = (x, extra = "") => `<div class="pz ${x.bajo_costo ? "bad" : x.bajo_objetivo ? "warn" : ""}">
+      <div class="pz-p">${x.precio ? bs(x.precio, 0) : "–"}</div><div class="pz-m">${mg(x)}</div>
+      <div class="hint">te cuesta ${bs(x.costo, 0)}${extra}</div>${x.sugerido && x.bajo_objetivo ? `<div class="hint">para ${pct(obj, 0)}: ${bs(x.sugerido, 0)}</div>` : ""}</div>`;
+  const nBad = R.perfumes.filter(p => p.n_bajo_costo).length, nObj = R.perfumes.filter(p => p.n_bajo_obj).length;
+  const list = R.perfumes.filter(p => (!PRF.q || (p.nombre + " " + p.marca).toLowerCase().includes(PRF.q.toLowerCase()))
+    && (!PRF.solo || (PRF.solo === "bad" ? p.n_bajo_costo : p.n_bajo_obj)));
+  el.innerHTML = `<h1>🏷️ Precios</h1><p class="sub">Cuánto te cuesta de verdad cada decant y cada frasco, y cuánto te deja. El costo es el perfume (según lo que pagaste) más el frasquito y el sticker.</p>
+    <div class="kpis">
+      <div class="kpi ${nBad ? "bad" : "ok"}"><div class="l">Por debajo del costo</div><div class="v">${nBad}</div><div class="s">perfumes con algún precio que pierde plata</div></div>
+      <div class="kpi ${obj ? (nObj ? "warn" : "ok") : ""}"><div class="l">Margen que buscas</div><div class="v">${obj ? pct(obj, 0) : "–"}</div>
+        <div class="s">${obj ? `${nObj} perfumes por debajo` : `<a href="#ajustes">Ponlo en Ajustes</a> para ver qué precios subir`}</div></div>
+      <div class="kpi"><div class="l">Bolsita por venta</div><div class="v">${bs(R.bolsita, 2)}</div><div class="s">va aparte, una por venta con decants</div></div>
+    </div>
+    <div class="card"><div class="row">
+      <label class="f" style="flex:1;min-width:180px">Buscar<input id="pr-q" value="${esc(PRF.q)}" placeholder="Perfume o marca"></label>
+      <div class="chips" style="margin-top:18px"><button data-s="" class="${PRF.solo ? "" : "on"}">Todos</button><button data-s="bad" class="${PRF.solo === "bad" ? "on" : ""}">Pierden plata</button>
+      ${obj ? `<button data-s="obj" class="${PRF.solo === "obj" ? "on" : ""}">Bajo mi margen</button>` : ""}</div></div></div>
+    <div class="precios">${list.length ? list.map(p => `<div class="card pr">
+      <div class="row"><div><b class="pr-n">${esc(p.nombre)}</b><div class="hint">${esc(p.marca || "")}${p.costo_ml ? ` · perfume a ${bs(p.costo_ml)} el ml` : ""}</div></div><span class="spacer"></span>
+        <button class="sm" onclick="editarPerfume(${p.id})">Cambiar precios</button></div>
+      <div class="pzs">${[2, 3, 5, 9].map(s => `<div><div class="pz-t">${s} ml</div>${celda(p.decants[s])}</div>`).join("")}
+        <div><div class="pz-t">Frasco</div>${celda(p.frasco)}</div></div></div>`).join("") : `<div class="empty">Nada que mostrar con ese filtro.</div>`}</div>`;
+  const q = $("#pr-q"); q.oninput = () => { PRF.q = q.value; clearTimeout(q._t); q._t = setTimeout(() => { route().then(() => { const n = $("#pr-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 350); };
+  $$("[data-s]", el).forEach(b => (b.onclick = () => { PRF.solo = b.dataset.s; route(); }));
+}
+
 // ================================================================== AJUSTES
 async function pgAjustes(el) {
   const c = S.boot.config;
@@ -890,6 +955,7 @@ async function pgAjustes(el) {
       ${F("Avisar frasco abierto hace más de (días)", "dias_frasco_abierto", c.dias_frasco_abierto, "number")}
       ${F("Cliente “en riesgo” después de (días)", "dias_cliente_riesgo", c.dias_cliente_riesgo, "number")}
       ${F("Cliente “perdido” después de (días)", "dias_cliente_perdido", c.dias_cliente_perdido, "number")}
+      ${F("Margen que buscas en cada venta (%)", "margen_objetivo", c.margen_objetivo, "number", 'placeholder="Ej: 40"')}
       <label class="f wide">Descuentos por cantidad de decants<input name="descuentos" value="${esc(desc.map(d => `${d[0]}:${d[1]}`).join(", "))}">
         <span class="hint">cantidad:porcentaje. Ej: 2:5, 3:8, 4:10, 5:13 → 2 decants = 5%, 5 o más = 13%.</span></label>
     </div><div class="row" style="margin-top:14px"><span class="spacer"></span><button class="primary" id="cfg-save">Guardar</button></div></div>
@@ -916,7 +982,7 @@ async function pgAjustes(el) {
   };
 }
 
-const PAGES = { inicio: pgInicio, vender: pgVender, ventas: pgVentas, productos: pgProductos, compras: pgCompras,
+const PAGES = { precios: pgPrecios, inicio: pgInicio, vender: pgVender, ventas: pgVentas, productos: pgProductos, compras: pgCompras,
   clientes: pgClientes, gastos: pgGastos, salud: pgSalud, ajustes: pgAjustes };
 
 window.addEventListener("hashchange", route);

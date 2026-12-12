@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
   const TABLE_KEYS = { config: "clave", perfumes: "id", clientes: "id", proveedores: "id", compras: "id", ventas: "id",
     movimientos: "id", insumos: "id", insumo_movs: "id", gastos: "id" };
   const DEFAULT_CONFIG = { negocio: "Aura Essences", stock_bajo_ml: "15", dias_sin_venta: "60", dias_frasco_abierto: "180",
-    dias_cliente_riesgo: "45", dias_cliente_perdido: "120", descuentos: "[[2, 5], [3, 8], [4, 10], [5, 13]]" };
+    dias_cliente_riesgo: "45", dias_cliente_perdido: "120", descuentos: "[[2, 5], [3, 8], [4, 10], [5, 13]]", margen_objetivo: "" };
   const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
   const TIPOS = { compra: "Compra", abrir: "Frasco abierto para decants", venta_frasco: "Venta frasco cerrado",
     venta_decant: "Venta decant", venta_parcial: "Venta frasco abierto (parcial)", regalo: "Regalo", uso: "Uso propio",
@@ -597,6 +597,30 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
     return { M, months, desde, hasta, movs, ventas };
   }
 
+  // Revisión de precios: lo que cuesta de verdad cada decant y cada frasco, y cuánto deja.
+  function precios(cfg) {
+    const auto = {};
+    rows("SELECT auto, costo_unit FROM insumos WHERE auto<>''").forEach(r => (auto[r.auto] = fnum(r.costo_unit)));
+    const obj = fnum(cfg.margen_objetivo) / 100;
+    const sugerido = costo => (obj > 0 && obj < 1 ? Math.ceil(costo / (1 - obj)) : null);
+    const fila = (precio, costo) => ({ precio, costo: r2(costo), margen: precio && costo > 0 ? (precio - costo) / precio : null,
+      bajo_costo: precio > 0 && precio < costo, bajo_objetivo: obj > 0 && precio > 0 && costo > 0 && (precio - costo) / precio < obj, sugerido: costo > 0 ? sugerido(costo) : null });
+    const out = perfumesConStock(cfg).filter(p => p.activo && (p.frascos > 0 || p.ml > 0.5 || p.ventas_60d > 0)).map(p => {
+      const decants = {};
+      for (const s of [2, 3, 5, 9]) {
+        const pr = fnum(p[`p${s}`]);
+        const envase = (auto[`decant_${s}`] || 0) + (auto.item || 0);
+        decants[s] = { ...fila(pr, p.costo_ml * s + envase), perfume: r2(p.costo_ml * s), envase: r2(envase) };
+      }
+      const frasco = fila(fnum(p.precio_frasco), p.costo_frasco_prom || fnum(p.costo_ref));
+      const alertas = Object.values(decants).concat([frasco]).filter(x => x.precio > 0);
+      return { id: p.id, nombre: p.nombre, marca: p.marca, costo_ml: r2(p.costo_ml), decants, frasco, ventas_60d: p.ventas_60d,
+        n_bajo_costo: alertas.filter(x => x.bajo_costo).length, n_bajo_obj: alertas.filter(x => x.bajo_objetivo).length,
+        sin_precio: [2, 3, 5, 9].filter(s => !fnum(p[`p${s}`])).length === 4 && !fnum(p.precio_frasco) };
+    }).sort((a, b) => b.n_bajo_costo - a.n_bajo_costo || b.n_bajo_obj - a.n_bajo_obj || b.ventas_60d - a.ventas_60d);
+    return { margen_objetivo: obj, bolsita: auto.venta || 0, perfumes: out };
+  }
+
   function tot(rs) {
     const t = {};
     CAMPOS.filter(k => k !== "util_acum" && k !== "flujo_acum").forEach(k => (t[k] = sum(rs, r => r[k])));
@@ -618,7 +642,11 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
       return { ventas: t, ganancia: t - sum(ms, m => fnum(m.costo)), n: vs.length };
     };
     const cur = hoy().slice(0, 7), ant = addMonths(cur, -1), A = M[ant] || {};
-    return { hoy: periodo(hoy()), semana: periodo(isoDate(lunes)), mes: periodo(cur + "-01"),
+    const det = r => ({ mes: r.mes, ventas: r.ventas_total, costo_perfume: r.costo_ventas, insumos: r.insumos,
+      perdidas: r.regalos + r.uso + r.mermas, gastos: r.gastos, neta: r.utilidad_neta, n: r.n_ventas });
+    const meses = Object.keys(M).sort().slice(-6).map(k => det(M[k]));
+    return { hoy: periodo(hoy()), semana: periodo(isoDate(lunes)), mes: periodo(cur + "-01"), meses,
+      sin_gastos: !val("SELECT COUNT(*) FROM gastos"),
       mes_ant: { ventas: A.ventas_total || 0, utilidad_neta: A.utilidad_neta || 0, n: A.n_ventas || 0 },
       mes_util_neta: (M[cur] || {}).utilidad_neta || 0, pendientes: pendientes(cfg) };
   }
@@ -813,6 +841,7 @@ CREATE INDEX IF NOT EXISTS ix_venta_cli ON ventas(cliente_id);`;
         categorias_gasto: [...new Set([...CATEGORIAS_GASTO, ...cats])].sort(), tipos: TIPOS };
     }
     if (r0 === "inicio") return inicio(cfg);
+    if (r0 === "precios") return precios(cfg);
     if (r0 === "salud") return salud(cfg, q.desde, q.hasta);
 
     if (r0 === "ventas") {
